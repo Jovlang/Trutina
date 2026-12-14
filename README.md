@@ -39,3 +39,7 @@ A tilde marks a partial sum. A question mark means unavailable. The selected row
 Change compares the current complete total with the oldest sample inside the selected window, which may cover less time during startup. The header shows the actual comparison span for the selected application on terminals at least 64 columns wide. A dash means there is no usable comparison. History shows the observed span, range and a graph scaled to that range. Dots mark gaps. Sustained growth describes a pattern and cannot establish a leak.
 
 See [architecture and validation](ARCHITECTURE.md) for sampling costs, grouping limitations and test commands.
+
+## License
+
+Trutina is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
