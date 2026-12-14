@@ -69,11 +69,13 @@ impl History {
                 ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][((v - lo) * 7 / (hi - lo).max(1)) as usize]
             })
             .collect();
-        let growth = span >= 300
-            && data
-                .windows(2)
-                .all(|x| matches!((x[0].1,x[1].1),(Some(a),Some(b)) if b>=a))
-            && hi > lo;
+        let trend = trend(&data).map_or_else(String::new, |(rate, growing)| {
+            format!(
+                "  {:+.1} MiB/h{}",
+                rate,
+                if growing { "  Sustained growth" } else { "" }
+            )
+        });
         use crate::account::units;
         (
             format!(
@@ -82,10 +84,79 @@ impl History {
                 units(lo),
                 units(hi),
                 if self.restarted { "New session  " } else { "" },
-                if growth { "Sustained growth" } else { "" }
+                trend
             ),
             graph,
         )
+    }
+}
+type Point = (Instant, Option<u64>);
+
+// Fit PSS against actual elapsed seconds, allowing for scan jitter.
+fn fit(data: &[Point]) -> Option<(f64, f64)> {
+    let start = data.first()?.0;
+    let n = data.len() as f64;
+    let mut mean_x = 0.;
+    let mut mean_y = 0.;
+    for &(t, y) in data {
+        mean_x += t.duration_since(start).as_secs_f64();
+        mean_y += y? as f64;
+    }
+    mean_x /= n;
+    mean_y /= n;
+    let (mut xx, mut xy, mut yy) = (0., 0., 0.);
+    for &(t, y) in data {
+        let x = t.duration_since(start).as_secs_f64() - mean_x;
+        let y = y? as f64 - mean_y;
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+    }
+    if xx == 0. {
+        return None;
+    }
+    Some((xy / xx, if yy == 0. { 0. } else { xy * xy / (xx * yy) }))
+}
+
+fn trend(data: &[Point]) -> Option<(f64, bool)> {
+    let (first, last) = (data.first()?, data.last()?);
+    let span = last.0.duration_since(first.0);
+    // A five-minute window usually loses a fraction of one sample at its edge.
+    if span.as_secs() < 295 || data.len() < 30 {
+        return None;
+    }
+    let (slope, r2) = fit(data)?;
+    let middle = data.partition_point(|(t, _)| t.duration_since(first.0) < span / 2);
+    let sustained = last.1?.saturating_sub(first.1?) >= 1024
+        && slope > 0.
+        && r2 >= 0.65
+        && fit(&data[..middle])?.0 > 0.
+        && fit(&data[middle..])?.0 > 0.;
+    Some((slope * 3600. / 1024., sustained))
+}
+
+#[test]
+fn noisy_growth_and_false_positives() {
+    let start = Instant::now();
+    let samples = |f: fn(u64) -> u64| {
+        (0..=60)
+            .map(|i| (start + std::time::Duration::from_secs(i * 5), Some(f(i))))
+            .collect::<Vec<_>>()
+    };
+    let mut series = samples(|i| 10000 + 128 * i + 256 * (i % 2));
+    let (rate, growing) = trend(&series).unwrap();
+    assert!(growing && (rate - 90.).abs() < 0.01);
+    assert!(trend(&series[..50]).is_none());
+    series[10].1 = None;
+    assert!(trend(&series).is_none());
+    for data in [
+        samples(|i| i),
+        samples(|i| 10000 - i * 100),
+        samples(|i| if i < 30 { 0 } else { 8192 }),
+        samples(|i| i % 2 * 4096),
+        samples(|_| 42),
+    ] {
+        assert!(!trend(&data).unwrap().1);
     }
 }
 #[test]

@@ -12,9 +12,18 @@ Trutina runs in the terminal and sorts applications by PSS by default. History s
 
 ## Quick start
 
-Build with current stable Rust on Linux.
+Install on Linux with Git and current stable Rust.
 
 ```sh
+cargo install --git https://github.com/Jovlang/Trutina.git --locked
+trutina
+```
+
+To build from a local checkout instead:
+
+```sh
+git clone https://github.com/Jovlang/Trutina.git
+cd Trutina
 cargo install --path . --locked
 trutina
 ```
@@ -36,7 +45,7 @@ PSS divides shared resident pages among their users. Closing an application may 
 
 A tilde marks a partial sum. A question mark means unavailable. The selected row shows PSS coverage. CPU needs two scans and 100% per application represents one logical CPU. RAM used is total minus MemAvailable.
 
-Change compares the current complete total with the oldest sample inside the selected window, which may cover less time during startup. The header shows the actual comparison span for the selected application on terminals at least 64 columns wide. A dash means there is no usable comparison. History shows the observed span, range and a graph scaled to that range. Dots mark gaps. Sustained growth describes a pattern and cannot establish a leak.
+Change compares the current complete total with the oldest sample inside the selected window, which may cover less time during startup. The header shows the actual comparison span for the selected application on terminals at least 64 columns wide. A dash means there is no usable comparison. History shows the observed span, range and a graph scaled to that range. Dots mark gaps. After about five minutes of continuous measurements, history shows a fitted rate in MiB/h. This describes the selected interval, even when it covers less than an hour. “Sustained growth” allows small dips and requires a consistent upward trend across both halves. It cannot establish a leak.
 
 See [architecture and validation](ARCHITECTURE.md) for sampling costs, grouping limitations and test commands.
 

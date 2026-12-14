@@ -1,4 +1,4 @@
-use crate::{account::*, linux::*};
+use crate::{account::*, desktop::Catalog, linux::*};
 use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct App {
@@ -65,21 +65,8 @@ fn scope(p: &Proc) -> Option<String> {
     }
     Some(id.replace("\\x2d", "-"))
 }
-fn identity(p: &Proc) -> (String, String) {
-    let exe = executable(p);
-    if let Some(id) = scope(p) {
-        return (format!("desktop:{id}"), id);
-    }
-    // Both the packaged server and the CLI use versioned installation paths.
-    // Respect desktop ownership above, including ChatGPT's embedded Codex.
-    let path = p.exe.trim_end_matches(" (deleted)");
-    if (path.contains("/.codex/packages/app-server-daemon/releases/")
-        && (path.ends_with("/bin/codex") || path.ends_with("/bin/codex-code-mode-host")))
-        || (path.contains("/mise/installs/codex/") && path.ends_with("/bin/codex"))
-    {
-        return ("app:codex".into(), "Codex".into());
-    }
-    let runtime = exe.starts_with("python")
+fn shared_runtime(exe: &str) -> bool {
+    exe.starts_with("python")
         || matches!(
             exe,
             "java"
@@ -93,7 +80,27 @@ fn identity(p: &Proc) -> (String, String) {
                 | "bash"
                 | "sh"
                 | "zsh"
-        );
+        )
+        || matches!(
+            exe,
+            "env"
+                | "flatpak"
+                | "snap"
+                | "gio"
+                | "xdg-open"
+                | "busybox"
+                | "wine"
+                | "mono"
+                | "dotnet"
+                | "javaw"
+        )
+}
+fn identity(p: &Proc) -> (String, String) {
+    let exe = executable(p);
+    if let Some(id) = scope(p) {
+        return (format!("desktop:{id}"), id);
+    }
+    let runtime = shared_runtime(exe);
     if runtime {
         let arg = p
             .args
@@ -118,7 +125,7 @@ fn identity(p: &Proc) -> (String, String) {
     }
     (p.exe.clone(), exe.into())
 }
-fn resolve(p: &Proc, map: &HashMap<u32, &Proc>) -> (String, String) {
+fn resolve<'a>(p: &'a Proc, map: &HashMap<u32, &'a Proc>) -> &'a Proc {
     let mut cur = p;
     let mut seen = HashSet::new();
     while seen.insert(cur.id) && seen.len() < 64 {
@@ -148,7 +155,7 @@ fn resolve(p: &Proc, map: &HashMap<u32, &Proc>) -> (String, String) {
         }
         cur = parent
     }
-    identity(cur)
+    cur
 }
 fn display(s: &str) -> String {
     match s.to_lowercase().as_str() {
@@ -159,44 +166,78 @@ fn display(s: &str) -> String {
         _ => s.into(),
     }
 }
-pub fn group(rows: Vec<Proc>) -> Vec<App> {
-    let map = rows.iter().map(|p| (p.id.0, p)).collect();
-    // A launcher may reuse a Chromium desktop ID for a branded browser.
-    let brand = |p: &Proc| match executable(p).trim_end_matches(" (deleted)") {
+// Only propagate a launcher across a scope when all candidates agree.
+fn launcher(p: &Proc, catalog: &Catalog) -> Option<(String, String)> {
+    let path = p.exe.trim_end_matches(" (deleted)");
+    let exe = path.rsplit('/').next()?;
+    if path.is_empty() || shared_runtime(exe) {
+        return None;
+    }
+    // Chromium derivatives can share the same desktop ID.
+    let alias = match exe {
         "brave" | "brave-browser" => Some("Brave"),
         "obsidian" => Some("Obsidian"),
         "ChatGPT" | "chatgpt" => Some("ChatGPT"),
         "signal-desktop" => Some("Signal"),
         _ => None,
     };
-    let scopes: HashMap<_, _> = rows
-        .iter()
-        .filter(|p| scope(p).is_some())
-        .filter_map(|p| Some((p.scope.as_str(), brand(p)?)))
-        .filter(|(s, _)| {
-            s.rsplit('/')
-                .next()
-                .is_some_and(|u| u.starts_with("app-") && u.ends_with(".scope"))
-        })
-        .collect();
+    if let Some(name) = alias {
+        return Some((format!("app:{name}"), name.into()));
+    }
+    let id = catalog.by_path(path)?;
+    Some((format!("desktop:{id}"), catalog.name(id)?.into()))
+}
+
+#[cfg(test)]
+fn group(rows: Vec<Proc>) -> Vec<App> {
+    group_with(rows, &Catalog::default())
+}
+
+pub fn group_with(rows: Vec<Proc>, catalog: &Catalog) -> Vec<App> {
+    let map = rows.iter().map(|p| (p.id.0, p)).collect();
+    let mut owners: HashMap<&str, Option<(String, String)>> = HashMap::new();
+    for p in &rows {
+        if scope(p).is_none() {
+            continue;
+        }
+        if let Some(candidate) = launcher(p, catalog) {
+            let slot = owners
+                .entry(&p.scope)
+                .or_insert_with(|| Some(candidate.clone()));
+            if slot.as_ref() != Some(&candidate) {
+                *slot = None
+            }
+        }
+    }
     let keys: Vec<_> = rows
         .iter()
         .map(|p| {
-            let (key, name) = resolve(p, &map);
-            if let Some(b) = brand(p)
-                .or_else(|| scopes.get(p.scope.as_str()).copied())
-                .or(match name.as_str() {
-                    "brave" => Some("Brave"),
-                    "obsidian" => Some("Obsidian"),
-                    "ChatGPT" | "chatgpt" => Some("ChatGPT"),
-                    "signal-desktop" => Some("Signal"),
-                    _ => None,
-                })
-            {
-                (format!("brand:{b}"), b.to_string())
-            } else {
-                (key, name)
+            let root = resolve(p, &map);
+            if let Some(id) = scope(root) {
+                if let Some(Some(owner)) = owners.get(root.scope.as_str()) {
+                    return owner.clone();
+                }
+                let name = if display(&id) != id {
+                    display(&id)
+                } else {
+                    catalog.name(&id).unwrap_or(&id).to_owned()
+                };
+                return (format!("desktop:{id}"), name);
             }
+            if let Some(owner) = launcher(root, catalog) {
+                return owner;
+            }
+            // Match packaged CLI installations independently of home, version or manager.
+            let path = root.exe.trim_end_matches(" (deleted)");
+            if path.ends_with("/bin/codex")
+                || (path.ends_with("/bin/codex-code-mode-host")
+                    && path
+                        .split('/')
+                        .any(|part| part == ".codex" || part == "codex"))
+            {
+                return ("app:codex".into(), "Codex".into());
+            }
+            identity(root)
         })
         .collect();
     let mut apps = HashMap::new();
@@ -324,4 +365,36 @@ fn codex_installations_and_desktop_ownership() {
     ] {
         assert!(apps.iter().any(|a| a.name == name && a.n() == n));
     }
+}
+
+#[test]
+fn desktop_metadata_links_helpers_and_orphans() {
+    let mut catalog = Catalog::default();
+    catalog.insert(
+        "org.example.Editor",
+        "[Desktop Entry]\nType=Application\nName=Editor\nExec=/opt/editor/app %F",
+    );
+    catalog.insert(
+        "org.example.Script",
+        "[Desktop Entry]\nType=Application\nName=Script\nExec=/usr/bin/python3 /foo",
+    );
+    let rows = [
+        ("/opt/editor/app", "/app-gnome-org.example.Editor-123.scope"),
+        ("/other/helper", "/app-gnome-org.example.Editor-123.scope"),
+        ("/opt/editor/app", ""),
+        ("/usr/bin/python3", ""),
+        ("/usr/bin/python3", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (path, scope))| Proc {
+        id: (i as u32 + 5, 1),
+        exe: path.into(),
+        scope: scope.into(),
+        ..Default::default()
+    })
+    .collect();
+    let apps = group_with(rows, &catalog);
+    assert_eq!(apps.len(), 3);
+    assert!(apps.iter().any(|a| a.name == "Editor" && a.n() == 3));
 }

@@ -1,4 +1,5 @@
 mod account;
+mod desktop;
 mod group;
 mod history;
 mod linux;
@@ -24,7 +25,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
             thread::sleep(wait)
         }
     });
-    let mut state = State::default();
+    let mut state = State {
+        catalog: desktop::Catalog::load(),
+        ..Default::default()
+    };
     let mut dirty = true;
     loop {
         match rx.try_recv() {
@@ -64,7 +68,10 @@ fn main() -> io::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--snapshot") {
         let sample = linux::Collector::default().sample()?;
         eprintln!("{}\nScan {:?}", sample.overview, sample.cost);
-        let mut state = State::default();
+        let mut state = State {
+            catalog: desktop::Catalog::load(),
+            ..Default::default()
+        };
         state.update(sample);
         println!("Application\tPSS_KiB\tMeasured\tPIDs");
         for a in state.apps {

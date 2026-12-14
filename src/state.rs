@@ -2,6 +2,7 @@ use crate::{group::*, history::History, linux::*};
 use std::{cmp::Reverse, collections::HashMap, time::Instant};
 #[derive(Default)]
 pub struct State {
+    pub catalog: crate::desktop::Catalog,
     pub apps: Vec<App>,
     pub history: HashMap<String, History>,
     pub at: Option<Instant>,
@@ -33,7 +34,7 @@ impl State {
     pub fn update(&mut self, s: Sample) {
         let key = self.apps.get(self.selected).map(|a| a.key.clone());
         let old: HashMap<_, _> = self.apps.iter().map(|a| (&a.key, a)).collect();
-        let apps = group(s.processes);
+        let apps = group_with(s.processes, &self.catalog);
         let mut next = HashMap::new();
         for a in &apps {
             let mut h = self.history.remove(&a.key).unwrap_or_default();
